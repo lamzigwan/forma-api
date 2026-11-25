@@ -1,0 +1,7 @@
+/setline-api
+/bin/
+/.vercel/
+.env
+.env.*
+!.env.example
+.DS_Store
