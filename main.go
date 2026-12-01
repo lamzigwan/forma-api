@@ -5,10 +5,11 @@ import (
 	"os"
 
 	"github.com/1440603524/setline-api/app"
+	"github.com/1440603524/setline-api/constant"
 )
 
 func main() {
-	server := app.NewServer(os.Getenv("PORT"))
-	log.Printf("Setline API listening on %s", server.Addr)
-	log.Fatal(server.ListenAndServe())
+	if err := app.Run(os.Getenv(constant.EnvPort), os.Getenv(constant.EnvDatabaseURL)); err != nil {
+		log.Fatal(err)
+	}
 }
