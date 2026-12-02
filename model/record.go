@@ -18,7 +18,7 @@ const (
 )
 
 type Record struct {
-	ID                int64      `gorm:"column:id;primaryKey;autoIncrement" json:"-"`
+	ID                int64      `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
 	Kind              RecordKind `gorm:"column:kind" json:"kind"`
 	Kilograms         float64    `gorm:"column:kilograms" json:"kilograms,omitempty"`
 	Exercise          string     `gorm:"column:exercise" json:"exercise,omitempty"`
@@ -27,7 +27,7 @@ type Record struct {
 	LoadKilograms     *float64   `gorm:"column:load_kilograms" json:"loadKilograms,omitempty"`
 	Meal              MealKind   `gorm:"column:meal" json:"meal,omitempty"`
 	Description       string     `gorm:"column:description" json:"description,omitempty"`
-	RecordedAt        int64      `gorm:"column:recorded_at" json:"-"`
+	RecordedAt        int64      `gorm:"column:recorded_at" json:"recordedAt"`
 }
 
 func (Record) TableName() string {

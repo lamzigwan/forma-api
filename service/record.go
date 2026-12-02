@@ -30,11 +30,9 @@ func (s *RecordService) SaveWeight(ctx context.Context, record model.Record, rec
 			return err
 		}
 
-		return tx.Model(&weight).
-			Where("recorded_at <= ?", record.RecordedAt).
-			Updates(model.Record{
-				Kilograms:  record.Kilograms,
-				RecordedAt: record.RecordedAt,
-			}).Error
+		return tx.Model(&weight).Updates(model.Record{
+			Kilograms:  record.Kilograms,
+			RecordedAt: record.RecordedAt,
+		}).Error
 	})
 }

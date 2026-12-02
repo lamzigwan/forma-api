@@ -34,7 +34,10 @@ func Open(databaseURL string) (*gorm.DB, func() error, error) {
 	}
 
 	pool := stdlib.OpenDB(*config)
-	pool.SetMaxOpenConns(1)
+	pool.SetMaxOpenConns(4)
+	pool.SetMaxIdleConns(2)
+	pool.SetConnMaxIdleTime(2 * time.Minute)
+	pool.SetConnMaxLifetime(10 * time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), databaseStartupTimeout)
 	defer cancel()
 	if err := pool.PingContext(ctx); err != nil {

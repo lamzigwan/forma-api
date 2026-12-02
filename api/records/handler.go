@@ -1,7 +1,7 @@
 package records
 
 import (
-	"math"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -14,8 +14,6 @@ import (
 
 type recordResponse struct {
 	model.Record
-	ID         int64  `json:"id"`
-	RecordedAt int64  `json:"recordedAt"`
 	RecordDate string `json:"recordDate"`
 }
 
@@ -23,6 +21,7 @@ func (h *Handler) List(c *echo.Context) error {
 	var rows []model.Record
 	err := h.Database.WithContext(c.Request().Context()).Order("recorded_at DESC, id DESC").Find(&rows).Error
 	if err != nil {
+		log.Printf("list records failed: %v", err)
 		return util.ErrorResponse(c, http.StatusInternalServerError)
 	}
 
@@ -30,8 +29,6 @@ func (h *Handler) List(c *echo.Context) error {
 	for i, row := range rows {
 		items[i] = recordResponse{
 			Record:     row,
-			ID:         row.ID,
-			RecordedAt: row.RecordedAt,
 			RecordDate: time.UnixMilli(row.RecordedAt).In(h.Location).Format(time.DateOnly),
 		}
 	}
@@ -62,6 +59,7 @@ func (h *Handler) Save(c *echo.Context) error {
 	}
 
 	if err != nil {
+		log.Printf("save record failed: %v", err)
 		return util.ErrorResponse(c, http.StatusInternalServerError)
 	}
 
@@ -74,7 +72,7 @@ func prepareRecord(input model.Record) (model.Record, bool) {
 		return model.Record{
 			Kind:      input.Kind,
 			Kilograms: input.Kilograms,
-		}, input.Kilograms > 0 && !math.IsInf(input.Kilograms, 1)
+		}, input.Kilograms > 0
 	case model.RecordTraining:
 		validLoad := input.LoadKilograms == nil || *input.LoadKilograms >= 0
 		valid := strings.TrimSpace(input.Exercise) != "" && input.SetCount > 0 && input.RepetitionsPerSet > 0 && validLoad
