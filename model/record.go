@@ -31,5 +31,5 @@ type Record struct {
 }
 
 func (Record) TableName() string {
-	return "setline.records"
+	return "forma.records"
 }

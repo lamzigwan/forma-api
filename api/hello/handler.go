@@ -3,7 +3,7 @@ package hello
 import (
 	"github.com/labstack/echo/v5"
 
-	"github.com/1440603524/setline-api/util"
+	"github.com/1440603524/forma-api/util"
 )
 
 type helloResponse struct {
@@ -15,7 +15,7 @@ type helloResponse struct {
 func Get(c *echo.Context) error {
 	return util.SuccessResponse(c, helloResponse{
 		Message: "Hello from Go",
-		Service: "setline-api",
+		Service: "forma-api",
 		Status:  "ok",
 	})
 }

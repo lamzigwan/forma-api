@@ -8,34 +8,42 @@ import (
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
 
-	"github.com/1440603524/setline-api/api"
-	"github.com/1440603524/setline-api/api/records"
-	"github.com/1440603524/setline-api/constant"
-	"github.com/1440603524/setline-api/db"
-	"github.com/1440603524/setline-api/service"
+	"github.com/1440603524/forma-api/api"
+	"github.com/1440603524/forma-api/api/chat"
+	"github.com/1440603524/forma-api/api/records"
+	"github.com/1440603524/forma-api/config"
+	"github.com/1440603524/forma-api/constant"
+	"github.com/1440603524/forma-api/db"
+	"github.com/1440603524/forma-api/service"
 )
 
-func Run(port, databaseURL string) error {
-	database, closeDatabase, err := db.Open(databaseURL)
+func Run(cfg config.Config) error {
+	database, closeDatabase, err := db.Open(cfg.DatabaseURL)
 	if err != nil {
 		return err
 	}
 	defer closeDatabase()
 
-	setlineService := service.Init(database)
+	location := time.FixedZone(constant.TimeZoneName, constant.TimeZoneOffsetSeconds)
+	formaService := service.Init(database, location, cfg.LLM)
+
 	recordHandler := &records.Handler{
-		Database:       database,
-		Location:       time.FixedZone(constant.TimeZoneName, constant.TimeZoneOffsetSeconds),
-		SetlineService: setlineService,
+		Database:     database,
+		Location:     location,
+		FormaService: formaService,
+	}
+	chatHandler := &chat.Handler{
+		Database:     database,
+		FormaService: formaService,
 	}
 
 	router := echo.New()
 	router.Use(middleware.Recover())
-	api.RegisterRoutes(router, recordHandler)
+	api.RegisterRoutes(router, recordHandler, chatHandler)
 
 	addr := "127.0.0.1:8080"
-	if port != "" {
-		addr = ":" + port
+	if cfg.Port != "" {
+		addr = ":" + cfg.Port
 	}
 
 	server := &http.Server{
@@ -43,6 +51,6 @@ func Run(port, databaseURL string) error {
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	log.Printf("Setline API starting on %s", server.Addr)
+	log.Printf("Forma API starting on %s", server.Addr)
 	return server.ListenAndServe()
 }

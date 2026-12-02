@@ -3,13 +3,12 @@ package records
 import (
 	"log"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/labstack/echo/v5"
 
-	"github.com/1440603524/setline-api/model"
-	"github.com/1440603524/setline-api/util"
+	"github.com/1440603524/forma-api/model"
+	"github.com/1440603524/forma-api/util"
 )
 
 type recordResponse struct {
@@ -42,7 +41,7 @@ func (h *Handler) Save(c *echo.Context) error {
 		return util.ErrorResponse(c, echo.StatusCode(err))
 	}
 
-	record, valid := prepareRecord(input)
+	record, valid := h.FormaService.RecordService.PrepareRecord(input)
 	if !valid {
 		return util.ErrorResponse(c, http.StatusBadRequest)
 	}
@@ -53,7 +52,7 @@ func (h *Handler) Save(c *echo.Context) error {
 
 	var err error
 	if record.Kind == model.RecordWeight {
-		err = h.SetlineService.RecordService.SaveWeight(ctx, record, recordedAt)
+		err = h.FormaService.RecordService.SaveWeight(ctx, record, recordedAt)
 	} else {
 		err = h.Database.WithContext(ctx).Create(&record).Error
 	}
@@ -64,33 +63,4 @@ func (h *Handler) Save(c *echo.Context) error {
 	}
 
 	return util.SuccessResponse(c, nil)
-}
-
-func prepareRecord(input model.Record) (model.Record, bool) {
-	switch input.Kind {
-	case model.RecordWeight:
-		return model.Record{
-			Kind:      input.Kind,
-			Kilograms: input.Kilograms,
-		}, input.Kilograms > 0
-	case model.RecordTraining:
-		validLoad := input.LoadKilograms == nil || *input.LoadKilograms >= 0
-		valid := strings.TrimSpace(input.Exercise) != "" && input.SetCount > 0 && input.RepetitionsPerSet > 0 && validLoad
-		return model.Record{
-			Kind:              input.Kind,
-			Exercise:          input.Exercise,
-			SetCount:          input.SetCount,
-			RepetitionsPerSet: input.RepetitionsPerSet,
-			LoadKilograms:     input.LoadKilograms,
-		}, valid
-	case model.RecordNutrition:
-		valid := strings.TrimSpace(input.Description) != "" && input.Meal >= model.MealBreakfast && input.Meal <= model.MealSnack
-		return model.Record{
-			Kind:        input.Kind,
-			Meal:        input.Meal,
-			Description: input.Description,
-		}, valid
-	default:
-		return model.Record{}, false
-	}
 }

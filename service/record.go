@@ -3,12 +3,42 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
-	"github.com/1440603524/setline-api/model"
+	"github.com/1440603524/forma-api/model"
 )
+
+func (s *RecordService) PrepareRecord(input model.Record) (model.Record, bool) {
+	switch input.Kind {
+	case model.RecordWeight:
+		return model.Record{
+			Kind:      input.Kind,
+			Kilograms: input.Kilograms,
+		}, input.Kilograms > 0
+	case model.RecordTraining:
+		validLoad := input.LoadKilograms == nil || *input.LoadKilograms >= 0
+		valid := strings.TrimSpace(input.Exercise) != "" && input.SetCount > 0 && input.RepetitionsPerSet > 0 && validLoad
+		return model.Record{
+			Kind:              input.Kind,
+			Exercise:          input.Exercise,
+			SetCount:          input.SetCount,
+			RepetitionsPerSet: input.RepetitionsPerSet,
+			LoadKilograms:     input.LoadKilograms,
+		}, valid
+	case model.RecordNutrition:
+		valid := strings.TrimSpace(input.Description) != "" && input.Meal >= model.MealBreakfast && input.Meal <= model.MealSnack
+		return model.Record{
+			Kind:        input.Kind,
+			Meal:        input.Meal,
+			Description: input.Description,
+		}, valid
+	default:
+		return model.Record{}, false
+	}
+}
 
 func (s *RecordService) SaveWeight(ctx context.Context, record model.Record, recordedAt time.Time) error {
 	year, month, day := recordedAt.Date()
@@ -16,7 +46,7 @@ func (s *RecordService) SaveWeight(ctx context.Context, record model.Record, rec
 	nextDay := dayStart.AddDate(0, 0, 1)
 
 	return s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('setline.records.weight'))").Error; err != nil {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('forma.records.weight'))").Error; err != nil {
 			return err
 		}
 

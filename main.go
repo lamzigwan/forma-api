@@ -2,14 +2,13 @@ package main
 
 import (
 	"log"
-	"os"
 
-	"github.com/1440603524/setline-api/app"
-	"github.com/1440603524/setline-api/constant"
+	"github.com/1440603524/forma-api/app"
+	"github.com/1440603524/forma-api/config"
 )
 
 func main() {
-	if err := app.Run(os.Getenv(constant.EnvPort), os.Getenv(constant.EnvDatabaseURL)); err != nil {
+	if err := app.Run(config.Load()); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,21 +11,18 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
-
-	"github.com/1440603524/setline-api/constant"
 )
 
 const databaseStartupTimeout = 5 * time.Second
 
 func Open(databaseURL string) (*gorm.DB, func() error, error) {
-	databaseURL = strings.TrimSpace(databaseURL)
 	if databaseURL == "" {
-		return nil, nil, errors.New(constant.EnvDatabaseURL + " 未配置")
+		return nil, nil, errors.New("DATABASE_URL 未配置")
 	}
 
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
-		return nil, nil, errors.New(constant.EnvDatabaseURL + " 无效")
+		return nil, nil, errors.New("DATABASE_URL 无效")
 	}
 	config.DefaultQueryExecMode = pgx.QueryExecModeExec
 	if config.ConnectTimeout <= 0 || config.ConnectTimeout > databaseStartupTimeout {

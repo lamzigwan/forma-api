@@ -1,4 +1,4 @@
-module github.com/1440603524/setline-api
+module github.com/1440603524/forma-api
 
 go 1.26.0
 
