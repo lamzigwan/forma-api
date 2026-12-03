@@ -23,7 +23,7 @@ func RequireAuth(authService *service.AuthService) echo.MiddlewareFunc {
 			}
 
 			token := strings.TrimSpace(header[len("Bearer "):])
-			user, err := authService.VerifyToken(token)
+			userID, err := authService.VerifyToken(token)
 			if errors.Is(err, service.ErrInvalidCredentials) {
 				return util.ErrorResponse(c, http.StatusUnauthorized)
 			}
@@ -32,7 +32,7 @@ func RequireAuth(authService *service.AuthService) echo.MiddlewareFunc {
 				return util.ErrorResponse(c, http.StatusInternalServerError)
 			}
 
-			c.Set(authUserIDKey, user.ID)
+			c.Set(authUserIDKey, userID)
 			return next(c)
 		}
 	}

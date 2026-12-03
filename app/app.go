@@ -12,7 +12,6 @@ import (
 	"github.com/1440603524/forma-api/api"
 	"github.com/1440603524/forma-api/api/auth"
 	"github.com/1440603524/forma-api/api/chat"
-	"github.com/1440603524/forma-api/api/records"
 	"github.com/1440603524/forma-api/config"
 	"github.com/1440603524/forma-api/constant"
 	"github.com/1440603524/forma-api/db"
@@ -36,11 +35,6 @@ func Run(cfg config.Config) error {
 	authHandler := &auth.Handler{
 		FormaService: formaService,
 	}
-	recordHandler := &records.Handler{
-		Database:     database,
-		Location:     location,
-		FormaService: formaService,
-	}
 	chatHandler := &chat.Handler{
 		Database:     database,
 		FormaService: formaService,
@@ -49,7 +43,7 @@ func Run(cfg config.Config) error {
 	router := echo.New()
 	router.IPExtractor = echo.ExtractIPFromRealIPHeader()
 	router.Use(middleware.Recover())
-	api.RegisterRoutes(router, formaService.AuthService, authHandler, recordHandler, chatHandler)
+	api.RegisterRoutes(router, formaService.AuthService, authHandler, chatHandler)
 
 	addr := "127.0.0.1:8080"
 	if cfg.Port != "" {

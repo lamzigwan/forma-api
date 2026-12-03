@@ -11,9 +11,6 @@ type errorBody struct {
 }
 
 func SuccessResponse(c *echo.Context, body any) error {
-	if body == nil {
-		return c.NoContent(http.StatusOK)
-	}
 	return c.JSON(http.StatusOK, body)
 }
 

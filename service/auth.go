@@ -34,17 +34,11 @@ type AuthSession struct {
 }
 
 type authClaims struct {
-	Sub  int64  `json:"sub"`
-	Usr  string `json:"usr"`
-	Name string `json:"name"`
-	Exp  int64  `json:"exp"`
+	Sub int64 `json:"sub"`
+	Exp int64 `json:"exp"`
 }
 
 func (s *AuthService) Login(ctx context.Context, username, password string) (AuthSession, error) {
-	if len(s.secret) == 0 {
-		return AuthSession{}, errors.New("AUTH_SECRET 未配置")
-	}
-
 	var user model.User
 	err := s.database.WithContext(ctx).
 		Where("LOWER(username) = LOWER(?) AND password_hash = extensions.crypt(?, password_hash)", username, password).
@@ -62,7 +56,7 @@ func (s *AuthService) Login(ctx context.Context, username, password string) (Aut
 		DisplayName: user.DisplayName,
 	}
 
-	token, err := s.signToken(authUser)
+	token, err := s.signToken(user.ID)
 	if err != nil {
 		return AuthSession{}, err
 	}
@@ -90,50 +84,40 @@ func (s *AuthService) GetUser(ctx context.Context, userID int64) (AuthUser, erro
 	}, nil
 }
 
-func (s *AuthService) VerifyToken(token string) (AuthUser, error) {
-	if len(s.secret) == 0 {
-		return AuthUser{}, errors.New("AUTH_SECRET 未配置")
-	}
-
+func (s *AuthService) VerifyToken(token string) (int64, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 || parts[0] != base64.RawURLEncoding.EncodeToString([]byte(jwtHeader)) {
-		return AuthUser{}, ErrInvalidCredentials
+		return 0, ErrInvalidCredentials
 	}
 
 	signingInput := parts[0] + "." + parts[1]
 	expectedSig := s.sign(signingInput)
 	actualSig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil || !hmac.Equal(actualSig, expectedSig) {
-		return AuthUser{}, ErrInvalidCredentials
+		return 0, ErrInvalidCredentials
 	}
 
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return AuthUser{}, ErrInvalidCredentials
+		return 0, ErrInvalidCredentials
 	}
 
 	var claims authClaims
 	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return AuthUser{}, ErrInvalidCredentials
+		return 0, ErrInvalidCredentials
 	}
 
 	if claims.Sub <= 0 || claims.Exp <= time.Now().Unix() {
-		return AuthUser{}, ErrInvalidCredentials
+		return 0, ErrInvalidCredentials
 	}
 
-	return AuthUser{
-		ID:          claims.Sub,
-		Username:    claims.Usr,
-		DisplayName: claims.Name,
-	}, nil
+	return claims.Sub, nil
 }
 
-func (s *AuthService) signToken(user AuthUser) (string, error) {
+func (s *AuthService) signToken(userID int64) (string, error) {
 	claims := authClaims{
-		Sub:  user.ID,
-		Usr:  user.Username,
-		Name: user.DisplayName,
-		Exp:  time.Now().Add(authTokenTTL).Unix(),
+		Sub: userID,
+		Exp: time.Now().Add(authTokenTTL).Unix(),
 	}
 	payloadBytes, err := json.Marshal(claims)
 	if err != nil {

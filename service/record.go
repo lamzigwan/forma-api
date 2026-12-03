@@ -11,7 +11,7 @@ import (
 	"github.com/1440603524/forma-api/model"
 )
 
-func (s *RecordService) PrepareRecord(input model.Record) (model.Record, bool) {
+func prepareRecord(input model.Record) (model.Record, bool) {
 	switch input.Kind {
 	case model.RecordWeight:
 		return model.Record{
@@ -40,7 +40,7 @@ func (s *RecordService) PrepareRecord(input model.Record) (model.Record, bool) {
 	}
 }
 
-func (s *RecordService) SaveWeight(ctx context.Context, record model.Record, recordedAt time.Time) error {
+func (s *ChatService) saveWeight(ctx context.Context, record model.Record, recordedAt time.Time) error {
 	year, month, day := recordedAt.Date()
 	dayStart := time.Date(year, month, day, 0, 0, 0, 0, recordedAt.Location())
 	nextDay := dayStart.AddDate(0, 0, 1)
