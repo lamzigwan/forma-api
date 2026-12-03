@@ -1,13 +1,18 @@
 package chat
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strings"
 
 	"github.com/labstack/echo/v5"
 
+	"github.com/1440603524/forma-api/api/auth"
 	"github.com/1440603524/forma-api/model"
+	"github.com/1440603524/forma-api/service"
 	"github.com/1440603524/forma-api/util"
 )
 
@@ -19,8 +24,14 @@ type sendRequest struct {
 }
 
 func (h *Handler) ListMessages(c *echo.Context) error {
+	userID := auth.UserID(c)
+
 	var rows []model.ChatMessage
-	err := h.Database.WithContext(c.Request().Context()).Order("id DESC").Limit(chatHistoryLimit).Find(&rows).Error
+	err := h.Database.WithContext(c.Request().Context()).
+		Where("user_id = ?", userID).
+		Order("id DESC").
+		Limit(chatHistoryLimit).
+		Find(&rows).Error
 	if err != nil {
 		log.Printf("list chat messages failed: %v", err)
 		return util.ErrorResponse(c, http.StatusInternalServerError)
@@ -37,28 +48,80 @@ func (h *Handler) ListMessages(c *echo.Context) error {
 	return util.SuccessResponse(c, items)
 }
 
-func (h *Handler) Send(c *echo.Context) error {
+func (h *Handler) Stream(c *echo.Context) error {
+	content, image, status := parseSendRequest(c)
+	if status != 0 {
+		return util.ErrorResponse(c, status)
+	}
+
+	res := c.Response()
+	res.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	res.Header().Set("Cache-Control", "no-cache, no-transform")
+	res.Header().Set("X-Accel-Buffering", "no")
+	res.WriteHeader(http.StatusOK)
+
+	controller := http.NewResponseController(res)
+	_ = controller.Flush()
+
+	userID := auth.UserID(c)
+	exchange, err := h.FormaService.ChatService.ReplyStream(
+		c.Request().Context(),
+		userID,
+		content,
+		image,
+		service.ChatStreamCallbacks{
+			OnAction: func(action string) {
+				writeSSE(res, controller, "action", map[string]string{
+					"action": action,
+				})
+			},
+			OnDelta: func(text string) {
+				writeSSE(res, controller, "delta", map[string]string{
+					"text": text,
+				})
+			},
+			OnReset: func() {
+				writeSSE(res, controller, "reset", struct{}{})
+			},
+		},
+	)
+	if err != nil {
+		log.Printf("chat stream failed: %v", err)
+		writeSSE(res, controller, "error", map[string]string{
+			"message": "回复失败，请稍后重试",
+		})
+		return nil
+	}
+
+	writeSSE(res, controller, "done", exchange)
+	return nil
+}
+
+func parseSendRequest(c *echo.Context) (string, string, int) {
 	var input sendRequest
 	if err := c.Bind(&input); err != nil {
-		return util.ErrorResponse(c, echo.StatusCode(err))
+		return "", "", echo.StatusCode(err)
 	}
 
 	image := strings.TrimSpace(input.Image)
 	hasContent := strings.TrimSpace(input.Content) != ""
 	hasImage := image != ""
 	if !hasContent && !hasImage {
-		return util.ErrorResponse(c, http.StatusBadRequest)
+		return "", "", http.StatusBadRequest
 	}
 
 	if hasImage && (!strings.HasPrefix(image, "data:image/") || !strings.Contains(image, ";base64,")) {
-		return util.ErrorResponse(c, http.StatusBadRequest)
+		return "", "", http.StatusBadRequest
 	}
 
-	exchange, err := h.FormaService.ChatService.Reply(c.Request().Context(), input.Content, image)
+	return input.Content, image, 0
+}
+
+func writeSSE(writer io.Writer, controller *http.ResponseController, event string, payload any) {
+	raw, err := json.Marshal(payload)
 	if err != nil {
-		log.Printf("chat reply failed: %v", err)
-		return util.ErrorResponse(c, http.StatusInternalServerError)
+		return
 	}
-
-	return util.SuccessResponse(c, exchange)
+	_, _ = fmt.Fprintf(writer, "event: %s\ndata: %s\n\n", event, raw)
+	_ = controller.Flush()
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
+	"github.com/1440603524/forma-api/api/auth"
 	"github.com/1440603524/forma-api/model"
 	"github.com/1440603524/forma-api/util"
 )
@@ -18,8 +19,13 @@ type recordResponse struct {
 }
 
 func (h *Handler) List(c *echo.Context) error {
+	userID := auth.UserID(c)
+
 	var rows []model.Record
-	err := h.Database.WithContext(c.Request().Context()).Order("recorded_at DESC, id DESC").Find(&rows).Error
+	err := h.Database.WithContext(c.Request().Context()).
+		Where("user_id = ?", userID).
+		Order("recorded_at DESC, id DESC").
+		Find(&rows).Error
 	if err != nil {
 		log.Printf("list records failed: %v", err)
 		return util.ErrorResponse(c, http.StatusInternalServerError)
@@ -48,6 +54,7 @@ func (h *Handler) Save(c *echo.Context) error {
 	}
 
 	recordedAt := time.Now().In(h.Location)
+	record.UserID = auth.UserID(c)
 	record.RecordedAt = recordedAt.UnixMilli()
 	ctx := c.Request().Context()
 
@@ -72,7 +79,10 @@ func (h *Handler) Delete(c *echo.Context) error {
 		return util.ErrorResponse(c, http.StatusBadRequest)
 	}
 
-	result := h.Database.WithContext(c.Request().Context()).Delete(&model.Record{}, id)
+	userID := auth.UserID(c)
+	result := h.Database.WithContext(c.Request().Context()).
+		Where("id = ? AND user_id = ?", id, userID).
+		Delete(&model.Record{})
 	if result.Error != nil {
 		log.Printf("delete record failed: %v", result.Error)
 		return util.ErrorResponse(c, http.StatusInternalServerError)

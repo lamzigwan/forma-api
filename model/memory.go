@@ -12,6 +12,7 @@ const (
 
 type Memory struct {
 	ID        int64          `gorm:"column:id;primaryKey;autoIncrement" json:"id"`            // 主键 ID
+	UserID    int64          `gorm:"column:user_id" json:"-"`                                 // 用户 ID
 	Category  MemoryCategory `gorm:"column:category" json:"category"`                         // 记忆分类
 	Content   string         `gorm:"column:content" json:"content"`                           // 记忆内容
 	UpdatedAt int64          `gorm:"column:updated_at;autoUpdateTime:false" json:"updatedAt"` // 更新时间戳

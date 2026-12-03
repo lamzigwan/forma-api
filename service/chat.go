@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -21,13 +22,14 @@ import (
 const (
 	chatContextLimit      = 20
 	maxToolRounds         = 5
+	maxToolCallsPerRound  = 32
 	defaultListDays       = 30
 	maxListDays           = 365
 	maxListRecords        = 100
 	maxMemories           = 50
 	maxMemoryContentRunes = 500
 	memorySummaryRunes    = 24
-	chatReplyTimeout      = 45 * time.Second
+	chatReplyTimeout      = 55 * time.Second
 	chatSaveTimeout       = 5 * time.Second
 )
 
@@ -82,11 +84,31 @@ type llmChatRequest struct {
 	Model    string       `json:"model"`
 	Messages []llmMessage `json:"messages"`
 	Tools    []any        `json:"tools,omitempty"`
+	Stream   bool         `json:"stream,omitempty"`
 }
 
-type llmChatResponse struct {
+type llmErrorResponse struct {
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+type llmStreamChunk struct {
 	Choices []struct {
-		Message llmMessage `json:"message"`
+		FinishReason string `json:"finish_reason"`
+		Delta        struct {
+			Content   any `json:"content"`
+			ToolCalls []struct {
+				Index        *int            `json:"index"`
+				ID           string          `json:"id"`
+				Type         string          `json:"type"`
+				ExtraContent json.RawMessage `json:"extra_content"`
+				Function     struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"delta"`
 	} `json:"choices"`
 	Error *struct {
 		Message string `json:"message"`
@@ -98,7 +120,18 @@ type ChatExchange struct {
 	AssistantMessage model.ChatMessage `json:"assistantMessage"` // AI 回复
 }
 
-func (s *ChatService) Reply(ctx context.Context, userContent, imageDataURL string) (ChatExchange, error) {
+type ChatStreamCallbacks struct {
+	OnAction func(action string)
+	OnDelta  func(text string)
+	OnReset  func()
+}
+
+func (s *ChatService) ReplyStream(
+	ctx context.Context,
+	userID int64,
+	userContent, imageDataURL string,
+	callbacks ChatStreamCallbacks,
+) (ChatExchange, error) {
 	if s.llm.BaseURL == "" || s.llm.APIKey == "" || s.llm.Model == "" {
 		return ChatExchange{}, errors.New("LLM 配置未完成")
 	}
@@ -107,13 +140,21 @@ func (s *ChatService) Reply(ctx context.Context, userContent, imageDataURL strin
 	defer cancel()
 
 	var history []model.ChatMessage
-	err := s.database.WithContext(ctx).Order("id DESC").Limit(chatContextLimit).Find(&history).Error
+	err := s.database.WithContext(ctx).
+		Where("user_id = ?", userID).
+		Order("id DESC").
+		Limit(chatContextLimit).
+		Find(&history).Error
 	if err != nil {
 		return ChatExchange{}, err
 	}
 
 	var memories []model.Memory
-	err = s.database.WithContext(ctx).Order("category ASC, id ASC").Limit(maxMemories).Find(&memories).Error
+	err = s.database.WithContext(ctx).
+		Where("user_id = ?", userID).
+		Order("category ASC, id ASC").
+		Limit(maxMemories).
+		Find(&memories).Error
 	if err != nil {
 		return ChatExchange{}, err
 	}
@@ -137,12 +178,31 @@ func (s *ChatService) Reply(ctx context.Context, userContent, imageDataURL strin
 	actions := []string{}
 	replyText := ""
 	llmFailed := false
+	streamedAny := false
+
+	emitDelta := func(text string) {
+		if text == "" {
+			return
+		}
+		streamedAny = true
+		if callbacks.OnDelta != nil {
+			callbacks.OnDelta(text)
+		}
+	}
 
 	for range maxToolRounds {
-		assistant, err := s.callLLM(ctx, messages, true)
+		roundStreamed := false
+		assistant, err := s.callLLMStream(ctx, messages, true, func(text string) {
+			roundStreamed = true
+			emitDelta(text)
+		})
 		if err != nil {
 			if len(actions) > 0 {
 				log.Printf("chat reply fallback after actions: %v", err)
+				if roundStreamed && callbacks.OnReset != nil {
+					callbacks.OnReset()
+					streamedAny = false
+				}
 				llmFailed = true
 				break
 			}
@@ -154,12 +214,22 @@ func (s *ChatService) Reply(ctx context.Context, userContent, imageDataURL strin
 			break
 		}
 
+		if roundStreamed {
+			if callbacks.OnReset != nil {
+				callbacks.OnReset()
+			}
+			streamedAny = false
+		}
+
 		messages = append(messages, assistant)
 
 		for _, toolCall := range assistant.ToolCalls {
-			result, action := s.executeTool(ctx, toolCall.Function)
+			result, action := s.executeTool(ctx, userID, toolCall.Function)
 			if action != "" {
 				actions = append(actions, action)
+				if callbacks.OnAction != nil {
+					callbacks.OnAction(action)
+				}
 			}
 
 			messages = append(messages, llmMessage{
@@ -172,10 +242,18 @@ func (s *ChatService) Reply(ctx context.Context, userContent, imageDataURL strin
 	}
 
 	if replyText == "" && !llmFailed {
-		assistant, err := s.callLLM(ctx, messages, false)
+		roundStreamed := false
+		assistant, err := s.callLLMStream(ctx, messages, false, func(text string) {
+			roundStreamed = true
+			emitDelta(text)
+		})
 		if err != nil {
 			if len(actions) > 0 {
 				log.Printf("chat final summary fallback after actions: %v", err)
+				if roundStreamed && callbacks.OnReset != nil {
+					callbacks.OnReset()
+					streamedAny = false
+				}
 			} else {
 				return ChatExchange{}, err
 			}
@@ -186,6 +264,9 @@ func (s *ChatService) Reply(ctx context.Context, userContent, imageDataURL strin
 
 	if replyText == "" && len(actions) > 0 {
 		replyText = "已完成：" + strings.Join(actions, "；") + "。"
+		if !streamedAny {
+			emitDelta(replyText)
+		}
 	}
 
 	if replyText == "" {
@@ -194,12 +275,14 @@ func (s *ChatService) Reply(ctx context.Context, userContent, imageDataURL strin
 
 	storedContent := formatStoredUserContent(userContent, imageDataURL)
 	userMessage := model.ChatMessage{
+		UserID:    userID,
 		Role:      "user",
 		Content:   storedContent,
 		Actions:   []string{},
 		CreatedAt: now.UnixMilli(),
 	}
 	assistantMessage := model.ChatMessage{
+		UserID:    userID,
 		Role:      "assistant",
 		Content:   replyText,
 		Actions:   actions,
@@ -225,10 +308,189 @@ func (s *ChatService) Reply(ctx context.Context, userContent, imageDataURL strin
 	}, nil
 }
 
-func (s *ChatService) callLLM(ctx context.Context, messages []llmMessage, includeTools bool) (llmMessage, error) {
+func (s *ChatService) callLLMStream(
+	ctx context.Context,
+	messages []llmMessage,
+	includeTools bool,
+	onDelta func(text string),
+) (llmMessage, error) {
+	resp, err := s.sendLLMRequest(ctx, messages, includeTools)
+	if err != nil {
+		return llmMessage{}, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= http.StatusBadRequest {
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if readErr != nil {
+			return llmMessage{}, readErr
+		}
+		return llmMessage{}, formatLLMHTTPError(resp.StatusCode, respBody)
+	}
+
+	var contentBuilder strings.Builder
+	var nonSSEBody strings.Builder
+	var toolCalls []llmToolCall
+	indexSlots := map[int]int{}
+	sawData := false
+	sawDone := false
+	finishReason := ""
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue
+		}
+		if !strings.HasPrefix(line, "data:") {
+			if !sawData && nonSSEBody.Len() < 4096 {
+				nonSSEBody.WriteString(line)
+			}
+			continue
+		}
+
+		sawData = true
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "[DONE]" {
+			sawDone = true
+			break
+		}
+
+		var chunk llmStreamChunk
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			continue
+		}
+
+		if chunk.Error != nil && chunk.Error.Message != "" {
+			return llmMessage{}, fmt.Errorf("LLM 流式错误: %s", chunk.Error.Message)
+		}
+
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+
+		choice := chunk.Choices[0]
+		if choice.FinishReason != "" {
+			finishReason = choice.FinishReason
+		}
+
+		delta := choice.Delta
+		if text := messageText(delta.Content); text != "" {
+			contentBuilder.WriteString(text)
+			if onDelta != nil {
+				onDelta(text)
+			}
+		}
+
+		for _, tc := range delta.ToolCalls {
+			slot := resolveToolCallSlot(toolCalls, indexSlots, tc.ID, tc.Index)
+			if slot < 0 || slot >= maxToolCallsPerRound {
+				continue
+			}
+
+			for len(toolCalls) <= slot {
+				toolCalls = append(toolCalls, llmToolCall{
+					Type: "function",
+				})
+			}
+
+			target := &toolCalls[slot]
+			if tc.ID != "" {
+				target.ID = tc.ID
+			}
+			if tc.Type != "" {
+				target.Type = tc.Type
+			}
+			if len(tc.ExtraContent) > 0 && string(tc.ExtraContent) != "null" {
+				target.ExtraContent = tc.ExtraContent
+			}
+			if tc.Function.Name != "" {
+				target.Function.Name += tc.Function.Name
+			}
+			if tc.Function.Arguments != "" {
+				target.Function.Arguments += tc.Function.Arguments
+			}
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		return llmMessage{}, err
+	}
+
+	if !sawData {
+		if nonSSEBody.Len() > 0 {
+			return llmMessage{}, formatLLMHTTPError(resp.StatusCode, []byte(nonSSEBody.String()))
+		}
+		return llmMessage{}, errors.New("LLM 未返回有效的流式响应")
+	}
+
+	assembledCalls := make([]llmToolCall, 0, len(toolCalls))
+	for _, tc := range toolCalls {
+		if tc.Function.Name != "" {
+			assembledCalls = append(assembledCalls, tc)
+		}
+	}
+
+	if !sawDone && finishReason == "" {
+		return llmMessage{}, errors.New("LLM 流式响应意外中断")
+	}
+
+	return llmMessage{
+		Role:      "assistant",
+		Content:   contentBuilder.String(),
+		ToolCalls: assembledCalls,
+	}, nil
+}
+
+func resolveToolCallSlot(toolCalls []llmToolCall, indexSlots map[int]int, id string, index *int) int {
+	if id != "" {
+		for i, existing := range toolCalls {
+			if existing.ID == id {
+				if index != nil && *index >= 0 {
+					indexSlots[*index] = i
+				}
+				return i
+			}
+		}
+	}
+
+	if index != nil && *index >= 0 {
+		if *index >= maxToolCallsPerRound {
+			return -1
+		}
+
+		slot, mapped := indexSlots[*index]
+		if !mapped {
+			slot = *index
+		}
+		if slot < len(toolCalls) && id != "" && toolCalls[slot].ID != "" && toolCalls[slot].ID != id {
+			slot = len(toolCalls)
+			if slot >= maxToolCallsPerRound {
+				return -1
+			}
+		}
+
+		indexSlots[*index] = slot
+		return slot
+	}
+
+	if id == "" && len(toolCalls) > 0 {
+		return len(toolCalls) - 1
+	}
+
+	if len(toolCalls) >= maxToolCallsPerRound {
+		return -1
+	}
+	return len(toolCalls)
+}
+
+func (s *ChatService) sendLLMRequest(ctx context.Context, messages []llmMessage, includeTools bool) (*http.Response, error) {
 	payload := llmChatRequest{
 		Model:    s.llm.Model,
 		Messages: messages,
+		Stream:   true,
 	}
 	if includeTools {
 		payload.Tools = chatTools
@@ -236,64 +498,44 @@ func (s *ChatService) callLLM(ctx context.Context, messages []llmMessage, includ
 
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return llmMessage{}, err
+		return nil, err
 	}
 
 	endpoint := s.llm.BaseURL + "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return llmMessage{}, err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+s.llm.APIKey)
 
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		return llmMessage{}, err
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return llmMessage{}, err
-	}
-
-	if resp.StatusCode >= http.StatusBadRequest {
-		var parsed llmChatResponse
-		if json.Unmarshal(respBody, &parsed) == nil && parsed.Error != nil && parsed.Error.Message != "" {
-			return llmMessage{}, fmt.Errorf("LLM 接口错误 (%d): %s", resp.StatusCode, parsed.Error.Message)
-		}
-		snippet := strings.TrimSpace(string(respBody))
-		if len(snippet) > 300 {
-			snippet = snippet[:300]
-		}
-		return llmMessage{}, fmt.Errorf("LLM 接口错误 (%d): %s", resp.StatusCode, snippet)
-	}
-
-	var parsed llmChatResponse
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return llmMessage{}, fmt.Errorf("LLM 响应解析失败 (%d): %w", resp.StatusCode, err)
-	}
-
-	if len(parsed.Choices) == 0 {
-		return llmMessage{}, errors.New("LLM 未返回候选回复")
-	}
-
-	return parsed.Choices[0].Message, nil
+	return s.httpClient.Do(req)
 }
 
-func (s *ChatService) executeTool(ctx context.Context, call llmFunctionCall) (string, string) {
+func formatLLMHTTPError(statusCode int, respBody []byte) error {
+	var parsed llmErrorResponse
+	if json.Unmarshal(respBody, &parsed) == nil && parsed.Error != nil && parsed.Error.Message != "" {
+		return fmt.Errorf("LLM 接口错误 (%d): %s", statusCode, parsed.Error.Message)
+	}
+	snippet := strings.TrimSpace(string(respBody))
+	if len(snippet) > 300 {
+		snippet = snippet[:300]
+	}
+	return fmt.Errorf("LLM 接口错误 (%d): %s", statusCode, snippet)
+}
+
+func (s *ChatService) executeTool(ctx context.Context, userID int64, call llmFunctionCall) (string, string) {
 	switch call.Name {
 	case "save_record":
-		return s.toolSaveRecord(ctx, call.Arguments)
+		return s.toolSaveRecord(ctx, userID, call.Arguments)
 	case "list_records":
-		return s.toolListRecords(ctx, call.Arguments)
+		return s.toolListRecords(ctx, userID, call.Arguments)
 	case "delete_record":
-		return s.toolDeleteRecord(ctx, call.Arguments)
+		return s.toolDeleteRecord(ctx, userID, call.Arguments)
 	case "save_memory":
-		return s.toolSaveMemory(ctx, call.Arguments)
+		return s.toolSaveMemory(ctx, userID, call.Arguments)
 	case "delete_memory":
-		return s.toolDeleteMemory(ctx, call.Arguments)
+		return s.toolDeleteMemory(ctx, userID, call.Arguments)
 	default:
 		return marshalToolResult(map[string]any{
 			"ok":    false,
@@ -302,7 +544,7 @@ func (s *ChatService) executeTool(ctx context.Context, call llmFunctionCall) (st
 	}
 }
 
-func (s *ChatService) toolSaveRecord(ctx context.Context, rawArgs string) (string, string) {
+func (s *ChatService) toolSaveRecord(ctx context.Context, userID int64, rawArgs string) (string, string) {
 	var input model.Record
 	if err := json.Unmarshal([]byte(rawArgs), &input); err != nil {
 		return marshalToolResult(map[string]any{
@@ -322,6 +564,7 @@ func (s *ChatService) toolSaveRecord(ctx context.Context, rawArgs string) (strin
 	summary := formatRecordSummary(record)
 
 	recordedAt := time.Now().In(s.location)
+	record.UserID = userID
 	record.RecordedAt = recordedAt.UnixMilli()
 
 	var err error
@@ -344,7 +587,7 @@ func (s *ChatService) toolSaveRecord(ctx context.Context, rawArgs string) (strin
 	}), summary
 }
 
-func (s *ChatService) toolListRecords(ctx context.Context, rawArgs string) (string, string) {
+func (s *ChatService) toolListRecords(ctx context.Context, userID int64, rawArgs string) (string, string) {
 	var args struct {
 		Days int              `json:"days"`
 		Kind model.RecordKind `json:"kind"`
@@ -369,7 +612,7 @@ func (s *ChatService) toolListRecords(ctx context.Context, rawArgs string) (stri
 	now := time.Now().In(s.location)
 	since := now.AddDate(0, 0, -days).UnixMilli()
 
-	query := s.database.WithContext(ctx).Where("recorded_at >= ?", since)
+	query := s.database.WithContext(ctx).Where("user_id = ? AND recorded_at >= ?", userID, since)
 	if args.Kind >= model.RecordWeight && args.Kind <= model.RecordNutrition {
 		query = query.Where("kind = ?", args.Kind)
 	}
@@ -402,7 +645,7 @@ func (s *ChatService) toolListRecords(ctx context.Context, rawArgs string) (stri
 	}), ""
 }
 
-func (s *ChatService) toolDeleteRecord(ctx context.Context, rawArgs string) (string, string) {
+func (s *ChatService) toolDeleteRecord(ctx context.Context, userID int64, rawArgs string) (string, string) {
 	var args struct {
 		ID int64 `json:"id"`
 	}
@@ -414,7 +657,10 @@ func (s *ChatService) toolDeleteRecord(ctx context.Context, rawArgs string) (str
 	}
 
 	var existing model.Record
-	result := s.database.WithContext(ctx).Clauses(clause.Returning{}).Delete(&existing, args.ID)
+	result := s.database.WithContext(ctx).
+		Clauses(clause.Returning{}).
+		Where("id = ? AND user_id = ?", args.ID, userID).
+		Delete(&existing)
 	if result.Error != nil {
 		return marshalToolResult(map[string]any{
 			"ok":    false,
@@ -435,7 +681,7 @@ func (s *ChatService) toolDeleteRecord(ctx context.Context, rawArgs string) (str
 	}), summary
 }
 
-func (s *ChatService) toolSaveMemory(ctx context.Context, rawArgs string) (string, string) {
+func (s *ChatService) toolSaveMemory(ctx context.Context, userID int64, rawArgs string) (string, string) {
 	var args struct {
 		ID       int64                `json:"id"`
 		Category model.MemoryCategory `json:"category"`
@@ -478,11 +724,14 @@ func (s *ChatService) toolSaveMemory(ctx context.Context, rawArgs string) (strin
 
 	updatedAt := time.Now().In(s.location).UnixMilli()
 	if args.ID > 0 {
-		result := s.database.WithContext(ctx).Model(&model.Memory{}).Where("id = ?", args.ID).Updates(model.Memory{
-			Category:  args.Category,
-			Content:   content,
-			UpdatedAt: updatedAt,
-		})
+		result := s.database.WithContext(ctx).
+			Model(&model.Memory{}).
+			Where("id = ? AND user_id = ?", args.ID, userID).
+			Updates(model.Memory{
+				Category:  args.Category,
+				Content:   content,
+				UpdatedAt: updatedAt,
+			})
 		if result.Error != nil {
 			return marshalToolResult(map[string]any{
 				"ok":    false,
@@ -505,17 +754,18 @@ func (s *ChatService) toolSaveMemory(ctx context.Context, rawArgs string) (strin
 	}
 
 	memory := model.Memory{
+		UserID:    userID,
 		Category:  args.Category,
 		Content:   content,
 		UpdatedAt: updatedAt,
 	}
 	err := s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('forma.memories'))").Error; err != nil {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('forma.memories:' || ?::text))", userID).Error; err != nil {
 			return err
 		}
 
 		var count int64
-		if err := tx.Model(&model.Memory{}).Count(&count).Error; err != nil {
+		if err := tx.Model(&model.Memory{}).Where("user_id = ?", userID).Count(&count).Error; err != nil {
 			return err
 		}
 		if count >= maxMemories {
@@ -545,7 +795,7 @@ func (s *ChatService) toolSaveMemory(ctx context.Context, rawArgs string) (strin
 	}), summary
 }
 
-func (s *ChatService) toolDeleteMemory(ctx context.Context, rawArgs string) (string, string) {
+func (s *ChatService) toolDeleteMemory(ctx context.Context, userID int64, rawArgs string) (string, string) {
 	var args struct {
 		ID int64 `json:"id"`
 	}
@@ -557,7 +807,10 @@ func (s *ChatService) toolDeleteMemory(ctx context.Context, rawArgs string) (str
 	}
 
 	var existing model.Memory
-	result := s.database.WithContext(ctx).Clauses(clause.Returning{}).Delete(&existing, args.ID)
+	result := s.database.WithContext(ctx).
+		Clauses(clause.Returning{}).
+		Where("id = ? AND user_id = ?", args.ID, userID).
+		Delete(&existing)
 	if result.Error != nil {
 		return marshalToolResult(map[string]any{
 			"ok":    false,

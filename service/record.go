@@ -46,13 +46,18 @@ func (s *RecordService) SaveWeight(ctx context.Context, record model.Record, rec
 	nextDay := dayStart.AddDate(0, 0, 1)
 
 	return s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('forma.records.weight'))").Error; err != nil {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('forma.records.weight:' || ?::text))", record.UserID).Error; err != nil {
 			return err
 		}
 
 		var weight model.Record
-		err := tx.Where("kind = ? AND recorded_at >= ? AND recorded_at < ?", model.RecordWeight, dayStart.UnixMilli(), nextDay.UnixMilli()).
-			Take(&weight).Error
+		err := tx.Where(
+			"user_id = ? AND kind = ? AND recorded_at >= ? AND recorded_at < ?",
+			record.UserID,
+			model.RecordWeight,
+			dayStart.UnixMilli(),
+			nextDay.UnixMilli(),
+		).Take(&weight).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return tx.Create(&record).Error
 		}

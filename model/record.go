@@ -19,6 +19,7 @@ const (
 
 type Record struct {
 	ID                int64      `gorm:"column:id;primaryKey;autoIncrement" json:"id"`                  // 主键 ID
+	UserID            int64      `gorm:"column:user_id" json:"-"`                                       // 用户 ID
 	Kind              RecordKind `gorm:"column:kind" json:"kind"`                                       // 记录类型
 	Kilograms         float64    `gorm:"column:kilograms" json:"kilograms,omitempty"`                   // 体重
 	Exercise          string     `gorm:"column:exercise" json:"exercise,omitempty"`                     // 训练动作

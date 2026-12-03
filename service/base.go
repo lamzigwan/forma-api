@@ -10,8 +10,14 @@ import (
 )
 
 type FormaService struct {
+	AuthService   *AuthService
 	RecordService *RecordService
 	ChatService   *ChatService
+}
+
+type AuthService struct {
+	database *gorm.DB
+	secret   []byte
 }
 
 type RecordService struct {
@@ -26,7 +32,11 @@ type ChatService struct {
 	llm           config.LLMConfig
 }
 
-func Init(database *gorm.DB, location *time.Location, llm config.LLMConfig) *FormaService {
+func Init(database *gorm.DB, location *time.Location, authSecret string, llm config.LLMConfig) *FormaService {
+	authService := &AuthService{
+		database: database,
+		secret:   []byte(authSecret),
+	}
 	recordService := &RecordService{
 		database: database,
 	}
@@ -35,12 +45,13 @@ func Init(database *gorm.DB, location *time.Location, llm config.LLMConfig) *For
 		location:      location,
 		recordService: recordService,
 		httpClient: &http.Client{
-			Timeout: 45 * time.Second,
+			Timeout: 60 * time.Second,
 		},
 		llm: llm,
 	}
 
 	return &FormaService{
+		AuthService:   authService,
 		RecordService: recordService,
 		ChatService:   chatService,
 	}
