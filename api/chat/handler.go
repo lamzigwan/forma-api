@@ -16,11 +16,14 @@ import (
 	"github.com/1440603524/forma-api/util"
 )
 
-const chatHistoryLimit = 50
+const (
+	chatHistoryLimit = 50
+	maxChatImages    = 4
+)
 
 type sendRequest struct {
-	Content string `json:"content"` // 消息内容
-	Image   string `json:"image"`   // 图片数据
+	Content string   `json:"content"` // 消息内容
+	Images  []string `json:"images"`  // 图片列表
 }
 
 func (h *Handler) ListMessages(c *echo.Context) error {
@@ -49,7 +52,7 @@ func (h *Handler) ListMessages(c *echo.Context) error {
 }
 
 func (h *Handler) Stream(c *echo.Context) error {
-	content, image, status := parseSendRequest(c)
+	content, images, status := parseSendRequest(c)
 	if status != 0 {
 		return util.ErrorResponse(c, status)
 	}
@@ -68,7 +71,7 @@ func (h *Handler) Stream(c *echo.Context) error {
 		c.Request().Context(),
 		userID,
 		content,
-		image,
+		images,
 		service.ChatStreamCallbacks{
 			OnAction: func(action string) {
 				writeSSE(res, controller, "action", map[string]string{
@@ -97,24 +100,32 @@ func (h *Handler) Stream(c *echo.Context) error {
 	return nil
 }
 
-func parseSendRequest(c *echo.Context) (string, string, int) {
+func parseSendRequest(c *echo.Context) (string, []string, int) {
 	var input sendRequest
 	if err := c.Bind(&input); err != nil {
-		return "", "", echo.StatusCode(err)
+		return "", nil, echo.StatusCode(err)
 	}
 
-	image := strings.TrimSpace(input.Image)
+	if len(input.Images) > maxChatImages {
+		return "", nil, http.StatusBadRequest
+	}
+
+	images := make([]string, 0, len(input.Images))
+	for _, raw := range input.Images {
+		image := strings.TrimSpace(raw)
+		prefix, payload, ok := strings.Cut(image, ";base64,")
+		if !ok || !strings.HasPrefix(prefix, "data:image/") || strings.TrimSpace(payload) == "" {
+			return "", nil, http.StatusBadRequest
+		}
+		images = append(images, image)
+	}
+
 	hasContent := strings.TrimSpace(input.Content) != ""
-	hasImage := image != ""
-	if !hasContent && !hasImage {
-		return "", "", http.StatusBadRequest
+	if !hasContent && len(images) == 0 {
+		return "", nil, http.StatusBadRequest
 	}
 
-	if hasImage && (!strings.HasPrefix(image, "data:image/") || !strings.Contains(image, ";base64,")) {
-		return "", "", http.StatusBadRequest
-	}
-
-	return input.Content, image, 0
+	return input.Content, images, 0
 }
 
 func writeSSE(writer io.Writer, controller *http.ResponseController, event string, payload any) {

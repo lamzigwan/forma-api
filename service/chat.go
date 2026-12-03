@@ -129,7 +129,8 @@ type ChatStreamCallbacks struct {
 func (s *ChatService) ReplyStream(
 	ctx context.Context,
 	userID int64,
-	userContent, imageDataURL string,
+	userContent string,
+	images []string,
 	callbacks ChatStreamCallbacks,
 ) (ChatExchange, error) {
 	if s.llm.BaseURL == "" || s.llm.APIKey == "" || s.llm.Model == "" {
@@ -173,7 +174,7 @@ func (s *ChatService) ReplyStream(
 		})
 	}
 
-	messages = append(messages, buildUserMessage(userContent, imageDataURL))
+	messages = append(messages, buildUserMessage(userContent, images))
 
 	actions := []string{}
 	replyText := ""
@@ -273,7 +274,7 @@ func (s *ChatService) ReplyStream(
 		return ChatExchange{}, errors.New("模型未返回有效回复")
 	}
 
-	storedContent := formatStoredUserContent(userContent, imageDataURL)
+	storedContent := formatStoredUserContent(userContent, images)
 	userMessage := model.ChatMessage{
 		UserID:    userID,
 		Role:      "user",
@@ -831,8 +832,8 @@ func (s *ChatService) toolDeleteMemory(ctx context.Context, userID int64, rawArg
 	}), summary
 }
 
-func buildUserMessage(content, imageDataURL string) llmMessage {
-	if imageDataURL == "" {
+func buildUserMessage(content string, images []string) llmMessage {
+	if len(images) == 0 {
 		return llmMessage{
 			Role:    "user",
 			Content: content,
@@ -844,31 +845,39 @@ func buildUserMessage(content, imageDataURL string) llmMessage {
 		prompt = "请识别图片中的体重、体测、训练或饮食信息，明确时调用相应工具记录。"
 	}
 
+	parts := make([]llmContentPart, 0, len(images)+1)
+	parts = append(parts, llmContentPart{
+		Type: "text",
+		Text: prompt,
+	})
+	for _, imageDataURL := range images {
+		parts = append(parts, llmContentPart{
+			Type: "image_url",
+			ImageURL: &llmImageURL{
+				URL: imageDataURL,
+			},
+		})
+	}
+
 	return llmMessage{
-		Role: "user",
-		Content: []llmContentPart{
-			{
-				Type: "text",
-				Text: prompt,
-			},
-			{
-				Type: "image_url",
-				ImageURL: &llmImageURL{
-					URL: imageDataURL,
-				},
-			},
-		},
+		Role:    "user",
+		Content: parts,
 	}
 }
 
-func formatStoredUserContent(content, imageDataURL string) string {
-	if imageDataURL == "" {
+func formatStoredUserContent(content string, images []string) string {
+	if len(images) == 0 {
 		return content
 	}
-	if strings.TrimSpace(content) == "" {
-		return "[图片]"
+
+	tag := "[图片]"
+	if len(images) > 1 {
+		tag = fmt.Sprintf("[%d张图片]", len(images))
 	}
-	return content + "\n[图片]"
+	if strings.TrimSpace(content) == "" {
+		return tag
+	}
+	return content + "\n" + tag
 }
 
 func messageText(content any) string {
@@ -950,15 +959,16 @@ func buildSystemPrompt(now time.Time, memories []model.Memory) string {
 		&builder,
 		"你是 Forma 的个人健身、体重与饮食教练（当前东八区时间：%s %s）。\n"+
 			"规则：\n"+
-			"1. 用户描述单日体重、训练动作或饮食，或发送体重秤/体脂秤/餐食图片时，调用 save_record 保存；一句话或一张图包含多项内容时可连续多次调用。图片模糊或无法确认数值时直接向用户确认，不要猜数字。\n"+
+			"1. 用户描述单日体重、训练动作或饮食，或发送体重秤/体脂秤/体测报告/餐食图片时，调用 save_record 保存体重、训练或饮食；一句话或多张图包含多项内容时可连续多次调用。图片模糊或无法确认数值时直接向用户确认，不要猜数字。\n"+
 			"2. 用户询问历史记录、体重变化、训练对比或饮食回顾时，先调用 list_records 查询真实数据再回答，不要编造数据。\n"+
 			"3. 用户要求删除误记或测试记录时，先调用 list_records 找到对应 id，再调用 delete_record 删除。\n"+
-			"4. 长期记忆：用户提到长期有效的个人信息（当前增肌/减脂阶段与目标、体测/身体数据、固定饮食模板、训练分化计划、伤病或饮食偏好）时，调用 save_memory 记住；如已有同类旧记忆，传对应 id 原地更新，避免重复。单日体重、某顿饭或单次训练只走 save_record，不要存为长期记忆。\n"+
+			"4. 长期记忆：用户提到长期有效的个人信息（当前增肌/减脂阶段与目标、固定饮食模板、训练分化计划、伤病或饮食偏好）时，调用 save_memory 记住，已有同类旧记忆时传对应 id 原地更新。当用户发送或告知详细体测/身体成分数据（如体脂率、骨骼肌量、基础代谢、BMI、内脏脂肪、节段肌肉/脂肪分布等）时，调用 save_memory(category=2) 带日期精炼记录完整体测指标，不同日期的体测报告各自保留（不要覆盖旧日期体测）以便后续纵向对比体脂和肌肉变化；仅当体测为当日数据时才同时调用 save_record 记录体重，历史日期体测不要调用 save_record 覆盖今日体重。单日体重、某顿饭或单次训练只走 save_record，不要存为长期记忆。\n"+
 			"5. 动态计划调整：涉及调整饮食或训练计划时，先调用 list_records 结合近期真实体重趋势和训练/饮食记录给出有理有据的建议，等用户明确确认后再调用 save_memory 更新计划，不要擅自改动已有计划。\n"+
 			"6. 用户询问你记住了什么时，直接根据下方长期记忆回答；用户要求删除或修正某条记忆时，按对应 id 调用 delete_memory 或 save_memory。\n"+
 			"7. save_record 参数约定：kind 1=体重(kilograms)、2=训练(exercise, setCount, repetitionsPerSet, loadKilograms 可选)、3=饮食(meal: 1早餐/2午餐/3晚餐/4加餐, description)。\n"+
 			"8. save_memory 分类约定：category 1=目标与阶段、2=身体数据、3=饮食计划、4=训练计划、5=偏好与伤病。\n"+
-			"9. 用简洁自然的中文回复，直接给结论和可执行建议。\n",
+			"9. 动作指导与训练安排：当用户询问做什么动作、如何安排训练或请教动作要领时，对每个推荐动作给出简明要点（目标肌群、姿势与发力要点、常见错误提醒），并在动作名旁附一个 B 站演示搜索链接，格式为 [动作演示](https://search.bilibili.com/all?keyword=动作名+标准动作)（关键词保持简洁，去掉括号及 #、& 等符号，空格用 + 连接，确保链接有效可点击）。\n"+
+			"10. 用简洁自然的中文回复，直接给结论和可执行建议。\n",
 		now.Format("2006-01-02 15:04"),
 		weekdays[now.Weekday()],
 	)
