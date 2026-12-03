@@ -14,7 +14,8 @@ import (
 const chatHistoryLimit = 50
 
 type sendRequest struct {
-	Content string `json:"content"`
+	Content string `json:"content"` // 消息内容
+	Image   string `json:"image"`   // 图片数据
 }
 
 func (h *Handler) ListMessages(c *echo.Context) error {
@@ -42,11 +43,17 @@ func (h *Handler) Send(c *echo.Context) error {
 		return util.ErrorResponse(c, echo.StatusCode(err))
 	}
 
-	if strings.TrimSpace(input.Content) == "" {
+	hasContent := strings.TrimSpace(input.Content) != ""
+	hasImage := strings.TrimSpace(input.Image) != ""
+	if !hasContent && !hasImage {
 		return util.ErrorResponse(c, http.StatusBadRequest)
 	}
 
-	exchange, err := h.FormaService.ChatService.Reply(c.Request().Context(), input.Content)
+	if hasImage && !strings.HasPrefix(input.Image, "data:image/") {
+		return util.ErrorResponse(c, http.StatusBadRequest)
+	}
+
+	exchange, err := h.FormaService.ChatService.Reply(c.Request().Context(), input.Content, input.Image)
 	if err != nil {
 		log.Printf("chat reply failed: %v", err)
 		return util.ErrorResponse(c, http.StatusInternalServerError)

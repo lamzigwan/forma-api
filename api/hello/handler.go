@@ -7,9 +7,9 @@ import (
 )
 
 type helloResponse struct {
-	Message string `json:"message"`
-	Service string `json:"service"`
-	Status  string `json:"status"`
+	Message string `json:"message"` // 欢迎提示
+	Service string `json:"service"` // 服务标识
+	Status  string `json:"status"`  // 健康状态
 }
 
 func Get(c *echo.Context) error {

@@ -34,10 +34,20 @@ var mealLabels = map[model.MealKind]string{
 
 type llmMessage struct {
 	Role       string        `json:"role"`
-	Content    string        `json:"content,omitempty"`
+	Content    any           `json:"content,omitempty"`
 	ToolCalls  []llmToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string        `json:"tool_call_id,omitempty"`
 	Name       string        `json:"name,omitempty"`
+}
+
+type llmContentPart struct {
+	Type     string       `json:"type"`
+	Text     string       `json:"text,omitempty"`
+	ImageURL *llmImageURL `json:"image_url,omitempty"`
+}
+
+type llmImageURL struct {
+	URL string `json:"url"`
 }
 
 type llmToolCall struct {
@@ -68,11 +78,11 @@ type llmChatResponse struct {
 }
 
 type ChatExchange struct {
-	UserMessage      model.ChatMessage `json:"userMessage"`
-	AssistantMessage model.ChatMessage `json:"assistantMessage"`
+	UserMessage      model.ChatMessage `json:"userMessage"`      // 用户消息
+	AssistantMessage model.ChatMessage `json:"assistantMessage"` // AI 回复
 }
 
-func (s *ChatService) Reply(ctx context.Context, userContent string) (ChatExchange, error) {
+func (s *ChatService) Reply(ctx context.Context, userContent, imageDataURL string) (ChatExchange, error) {
 	if s.llm.BaseURL == "" || s.llm.APIKey == "" || s.llm.Model == "" {
 		return ChatExchange{}, errors.New("LLM 配置未完成")
 	}
@@ -100,10 +110,7 @@ func (s *ChatService) Reply(ctx context.Context, userContent string) (ChatExchan
 		})
 	}
 
-	messages = append(messages, llmMessage{
-		Role:    "user",
-		Content: userContent,
-	})
+	messages = append(messages, buildUserMessage(userContent, imageDataURL))
 
 	actions := []string{}
 	replyText := ""
@@ -115,7 +122,7 @@ func (s *ChatService) Reply(ctx context.Context, userContent string) (ChatExchan
 		}
 
 		if len(assistant.ToolCalls) == 0 {
-			replyText = strings.TrimSpace(assistant.Content)
+			replyText = strings.TrimSpace(messageText(assistant.Content))
 			break
 		}
 
@@ -141,16 +148,17 @@ func (s *ChatService) Reply(ctx context.Context, userContent string) (ChatExchan
 		if err != nil {
 			return ChatExchange{}, err
 		}
-		replyText = strings.TrimSpace(assistant.Content)
+		replyText = strings.TrimSpace(messageText(assistant.Content))
 	}
 
 	if replyText == "" {
 		return ChatExchange{}, errors.New("模型未返回有效回复")
 	}
 
+	storedContent := formatStoredUserContent(userContent, imageDataURL)
 	userMessage := model.ChatMessage{
 		Role:      "user",
-		Content:   userContent,
+		Content:   storedContent,
 		Actions:   []string{},
 		CreatedAt: now.UnixMilli(),
 	}
@@ -240,6 +248,8 @@ func (s *ChatService) executeTool(ctx context.Context, call llmFunctionCall) (st
 		return s.toolSaveRecord(ctx, call.Arguments)
 	case "list_records":
 		return s.toolListRecords(ctx, call.Arguments)
+	case "delete_record":
+		return s.toolDeleteRecord(ctx, call.Arguments)
 	default:
 		return marshalToolResult(map[string]any{
 			"ok":    false,
@@ -348,6 +358,107 @@ func (s *ChatService) toolListRecords(ctx context.Context, rawArgs string) (stri
 	}), ""
 }
 
+func (s *ChatService) toolDeleteRecord(ctx context.Context, rawArgs string) (string, string) {
+	var args struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil || args.ID <= 0 {
+		return marshalToolResult(map[string]any{
+			"ok":    false,
+			"error": "记录 ID 无效",
+		}), ""
+	}
+
+	var existing model.Record
+	err := s.database.WithContext(ctx).First(&existing, args.ID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return marshalToolResult(map[string]any{
+			"ok":    false,
+			"error": "记录不存在",
+		}), ""
+	}
+	if err != nil {
+		return marshalToolResult(map[string]any{
+			"ok":    false,
+			"error": "查询记录失败",
+		}), ""
+	}
+
+	if err := s.database.WithContext(ctx).Delete(&model.Record{}, args.ID).Error; err != nil {
+		return marshalToolResult(map[string]any{
+			"ok":    false,
+			"error": "删除记录失败",
+		}), ""
+	}
+
+	summary := formatDeleteSummary(existing)
+	return marshalToolResult(map[string]any{
+		"ok":      true,
+		"summary": summary,
+	}), summary
+}
+
+func buildUserMessage(content, imageDataURL string) llmMessage {
+	if imageDataURL == "" {
+		return llmMessage{
+			Role:    "user",
+			Content: content,
+		}
+	}
+
+	prompt := strings.TrimSpace(content)
+	if prompt == "" {
+		prompt = "请识别图片中的体重、训练或饮食信息，如明确则调用 save_record 记录。"
+	}
+
+	return llmMessage{
+		Role: "user",
+		Content: []llmContentPart{
+			{
+				Type: "text",
+				Text: prompt,
+			},
+			{
+				Type: "image_url",
+				ImageURL: &llmImageURL{
+					URL: imageDataURL,
+				},
+			},
+		},
+	}
+}
+
+func formatStoredUserContent(content, imageDataURL string) string {
+	if imageDataURL == "" {
+		return content
+	}
+	if strings.TrimSpace(content) == "" {
+		return "[图片]"
+	}
+	return content + "\n[图片]"
+}
+
+func messageText(content any) string {
+	text, ok := content.(string)
+	if ok {
+		return text
+	}
+	return ""
+}
+
+func formatDeleteSummary(record model.Record) string {
+	switch record.Kind {
+	case model.RecordWeight:
+		return fmt.Sprintf("删除体重 %g kg", record.Kilograms)
+	case model.RecordTraining:
+		return fmt.Sprintf("删除训练 %s", record.Exercise)
+	case model.RecordNutrition:
+		return fmt.Sprintf("删除饮食 %s", mealLabels[record.Meal])
+	default:
+		return fmt.Sprintf("删除记录 #%d", record.ID)
+	}
+}
+
 func formatRecordSummary(record model.Record) string {
 	switch record.Kind {
 	case model.RecordWeight:
@@ -370,10 +481,11 @@ func buildSystemPrompt(now time.Time) string {
 	return fmt.Sprintf(
 		"你是 Forma 的个人健身、体重与饮食助手（当前东八区时间：%s %s）。\n"+
 			"规则：\n"+
-			"1. 用户描述体重、训练动作或饮食时，调用 save_record 保存；一句话包含多项内容时可连续多次调用。\n"+
+			"1. 用户描述体重、训练动作或饮食，或发送体重秤/体脂秤/餐食图片时，调用 save_record 保存；一句话或一张图包含多项内容时可连续多次调用。图片模糊或无法确认数值时直接向用户确认，不要猜数字。\n"+
 			"2. 用户询问历史记录、体重变化、训练对比或饮食回顾时，先调用 list_records 查询真实数据再回答，不要编造数据。\n"+
-			"3. save_record 参数约定：kind 1=体重(kilograms)、2=训练(exercise, setCount, repetitionsPerSet, loadKilograms 可选)、3=饮食(meal: 1早餐/2午餐/3晚餐/4加餐, description)。\n"+
-			"4. 用简洁自然的中文回复，直接给结论和可执行建议。",
+			"3. 用户要求删除误记或测试记录时，先调用 list_records 找到对应 id，再调用 delete_record 删除。\n"+
+			"4. save_record 参数约定：kind 1=体重(kilograms)、2=训练(exercise, setCount, repetitionsPerSet, loadKilograms 可选)、3=饮食(meal: 1早餐/2午餐/3晚餐/4加餐, description)。\n"+
+			"5. 用简洁自然的中文回复，直接给结论和可执行建议。",
 		now.Format("2006-01-02 15:04"),
 		weekdays[now.Weekday()],
 	)
@@ -453,6 +565,23 @@ var chatTools = []any{
 						"description": "可选过滤类型：1=体重，2=训练，3=饮食",
 					},
 				},
+			},
+		},
+	},
+	map[string]any{
+		"type": "function",
+		"function": map[string]any{
+			"name":        "delete_record",
+			"description": "按记录 ID 删除一条误记或不需要的体重、训练或饮食记录。",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id": map[string]any{
+						"type":        "integer",
+						"description": "要删除的记录数字 ID（可通过 list_records 获取）",
+					},
+				},
+				"required": []string{"id"},
 			},
 		},
 	},

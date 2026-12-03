@@ -3,6 +3,7 @@ package records
 import (
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/labstack/echo/v5"
@@ -13,7 +14,7 @@ import (
 
 type recordResponse struct {
 	model.Record
-	RecordDate string `json:"recordDate"`
+	RecordDate string `json:"recordDate"` // 记录日期
 }
 
 func (h *Handler) List(c *echo.Context) error {
@@ -60,6 +61,25 @@ func (h *Handler) Save(c *echo.Context) error {
 	if err != nil {
 		log.Printf("save record failed: %v", err)
 		return util.ErrorResponse(c, http.StatusInternalServerError)
+	}
+
+	return util.SuccessResponse(c, nil)
+}
+
+func (h *Handler) Delete(c *echo.Context) error {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		return util.ErrorResponse(c, http.StatusBadRequest)
+	}
+
+	result := h.Database.WithContext(c.Request().Context()).Delete(&model.Record{}, id)
+	if result.Error != nil {
+		log.Printf("delete record failed: %v", result.Error)
+		return util.ErrorResponse(c, http.StatusInternalServerError)
+	}
+
+	if result.RowsAffected == 0 {
+		return util.ErrorResponse(c, http.StatusNotFound)
 	}
 
 	return util.SuccessResponse(c, nil)

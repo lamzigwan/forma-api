@@ -19,4 +19,5 @@ type Handler struct {
 func (h *Handler) RegisterRouter(router *echo.Group) {
 	router.GET("/records", h.List)
 	router.POST("/records", h.Save, middleware.BodyLimit(8*1024))
+	router.DELETE("/records/:id", h.Delete)
 }

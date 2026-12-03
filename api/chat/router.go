@@ -15,5 +15,5 @@ type Handler struct {
 
 func (h *Handler) RegisterRouter(router *echo.Group) {
 	router.GET("/chat/messages", h.ListMessages)
-	router.POST("/chat", h.Send, middleware.BodyLimit(16*1024))
+	router.POST("/chat", h.Send, middleware.BodyLimit(4*1024*1024))
 }
