@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/1440603524/forma-api/model"
 )
@@ -23,6 +25,7 @@ const (
 	maxListDays      = 365
 	maxListRecords   = 100
 	chatReplyTimeout = 45 * time.Second
+	chatSaveTimeout  = 5 * time.Second
 )
 
 var mealLabels = map[model.MealKind]string{
@@ -114,10 +117,16 @@ func (s *ChatService) Reply(ctx context.Context, userContent, imageDataURL strin
 
 	actions := []string{}
 	replyText := ""
+	llmFailed := false
 
 	for range maxToolRounds {
 		assistant, err := s.callLLM(ctx, messages, true)
 		if err != nil {
+			if len(actions) > 0 {
+				log.Printf("chat reply fallback after actions: %v", err)
+				llmFailed = true
+				break
+			}
 			return ChatExchange{}, err
 		}
 
@@ -143,12 +152,21 @@ func (s *ChatService) Reply(ctx context.Context, userContent, imageDataURL strin
 		}
 	}
 
-	if replyText == "" {
+	if replyText == "" && !llmFailed {
 		assistant, err := s.callLLM(ctx, messages, false)
 		if err != nil {
-			return ChatExchange{}, err
+			if len(actions) > 0 {
+				log.Printf("chat final summary fallback after actions: %v", err)
+			} else {
+				return ChatExchange{}, err
+			}
+		} else {
+			replyText = strings.TrimSpace(messageText(assistant.Content))
 		}
-		replyText = strings.TrimSpace(messageText(assistant.Content))
+	}
+
+	if replyText == "" && len(actions) > 0 {
+		replyText = "已完成：" + strings.Join(actions, "；") + "。"
 	}
 
 	if replyText == "" {
@@ -169,7 +187,10 @@ func (s *ChatService) Reply(ctx context.Context, userContent, imageDataURL strin
 		CreatedAt: time.Now().In(s.location).UnixMilli(),
 	}
 
-	err = s.database.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), chatSaveTimeout)
+	defer saveCancel()
+
+	err = s.database.WithContext(saveCtx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&userMessage).Error; err != nil {
 			return err
 		}
@@ -370,24 +391,17 @@ func (s *ChatService) toolDeleteRecord(ctx context.Context, rawArgs string) (str
 	}
 
 	var existing model.Record
-	err := s.database.WithContext(ctx).First(&existing, args.ID).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return marshalToolResult(map[string]any{
-			"ok":    false,
-			"error": "记录不存在",
-		}), ""
-	}
-	if err != nil {
-		return marshalToolResult(map[string]any{
-			"ok":    false,
-			"error": "查询记录失败",
-		}), ""
-	}
-
-	if err := s.database.WithContext(ctx).Delete(&model.Record{}, args.ID).Error; err != nil {
+	result := s.database.WithContext(ctx).Clauses(clause.Returning{}).Delete(&existing, args.ID)
+	if result.Error != nil {
 		return marshalToolResult(map[string]any{
 			"ok":    false,
 			"error": "删除记录失败",
+		}), ""
+	}
+	if result.RowsAffected == 0 {
+		return marshalToolResult(map[string]any{
+			"ok":    false,
+			"error": "记录不存在",
 		}), ""
 	}
 
@@ -439,11 +453,27 @@ func formatStoredUserContent(content, imageDataURL string) string {
 }
 
 func messageText(content any) string {
-	text, ok := content.(string)
-	if ok {
-		return text
+	switch value := content.(type) {
+	case string:
+		return value
+	case []any:
+		parts := make([]string, 0, len(value))
+		for _, item := range value {
+			part, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if partType, _ := part["type"].(string); partType != "text" {
+				continue
+			}
+			if text, _ := part["text"].(string); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	default:
+		return ""
 	}
-	return ""
 }
 
 func formatDeleteSummary(record model.Record) string {

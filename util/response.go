@@ -7,7 +7,7 @@ import (
 )
 
 type errorBody struct {
-	Message string `json:"message"`
+	Message string `json:"message"` // 错误提示
 }
 
 func SuccessResponse(c *echo.Context, body any) error {

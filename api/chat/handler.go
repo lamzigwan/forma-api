@@ -43,17 +43,18 @@ func (h *Handler) Send(c *echo.Context) error {
 		return util.ErrorResponse(c, echo.StatusCode(err))
 	}
 
+	image := strings.TrimSpace(input.Image)
 	hasContent := strings.TrimSpace(input.Content) != ""
-	hasImage := strings.TrimSpace(input.Image) != ""
+	hasImage := image != ""
 	if !hasContent && !hasImage {
 		return util.ErrorResponse(c, http.StatusBadRequest)
 	}
 
-	if hasImage && !strings.HasPrefix(input.Image, "data:image/") {
+	if hasImage && (!strings.HasPrefix(image, "data:image/") || !strings.Contains(image, ";base64,")) {
 		return util.ErrorResponse(c, http.StatusBadRequest)
 	}
 
-	exchange, err := h.FormaService.ChatService.Reply(c.Request().Context(), input.Content, input.Image)
+	exchange, err := h.FormaService.ChatService.Reply(c.Request().Context(), input.Content, image)
 	if err != nil {
 		log.Printf("chat reply failed: %v", err)
 		return util.ErrorResponse(c, http.StatusInternalServerError)
